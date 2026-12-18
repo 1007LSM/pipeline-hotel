@@ -4,28 +4,43 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pipeline de documents – Hôtel Les Mélèzes</title>
+<!-- pdf.js : une bibliothèque gratuite qui sait ouvrir un PDF et en sortir le texte -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <style>
   /* L'apparence de la page : couleurs, tailles, espaces */
   body { font-family: Arial, sans-serif; background: #F4F6FB; color: #1B2545; margin: 0; padding: 32px 16px; }
-  main { max-width: 760px; margin: 0 auto; }
+  main { max-width: 860px; margin: 0 auto; }
   h1 { font-size: 26px; margin: 0 0 4px; }
   .sous-titre { color: #5B6478; margin: 0 0 28px; }
   .bloc { background: #fff; border: 1px solid #D5DAE6; border-radius: 12px; padding: 20px 24px; margin-bottom: 18px; }
   h2 { font-size: 18px; margin: 0 0 12px; }
   label { font-weight: bold; display: block; margin-bottom: 6px; }
   input[type="password"] { width: 100%; box-sizing: border-box; padding: 10px; font-size: 16px; border: 1px solid #B9C0D0; border-radius: 8px; }
+  input[type="number"] { width: 90px; padding: 8px; font-size: 16px; border: 1px solid #B9C0D0; border-radius: 8px; }
   .aide { color: #5B6478; font-size: 14px; margin: 8px 0 0; }
-  .bouton { display: inline-block; background: #2456C7; color: #fff; padding: 10px 18px; border-radius: 8px; cursor: pointer; font-weight: bold; }
+  .bouton { display: inline-block; background: #2456C7; color: #fff; padding: 10px 18px; border-radius: 8px; cursor: pointer; font-weight: bold; border: none; font-size: 16px; }
+  .bouton:disabled { background: #B9C0D0; cursor: not-allowed; }
   #choix-pdf { display: none; }
   ul { padding-left: 20px; margin: 12px 0 0; }
   li { margin: 4px 0; }
-  #resultat { color: #5B6478; font-style: italic; }
+  .ligne-reglage { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
+  .ligne-reglage label { margin: 0; }
+  table { width: 100%; border-collapse: collapse; margin-top: 16px; font-size: 15px; }
+  th { background: #1B2545; color: #fff; text-align: left; padding: 8px 10px; }
+  td { border-bottom: 1px solid #D5DAE6; padding: 8px 10px; vertical-align: top; }
+  .etiquette { display: inline-block; padding: 3px 10px; border-radius: 12px; font-weight: bold; font-size: 14px; }
+  .facture { background: #E1EAFC; color: #1E46A3; }
+  .offre { background: #EDE4FA; color: #55308F; }
+  .autre { background: #E9ECF5; color: #1B2545; }
+  .main { background: #FCE6D7; color: #8A3608; }
+  .erreur { color: #B3261E; }
+  #message { margin-top: 12px; font-weight: bold; }
 </style>
 </head>
 <body>
 <main>
   <h1>Pipeline de documents</h1>
-  <p class="sous-titre">Hôtel Les Mélèzes SA, Champéry · page de départ</p>
+  <p class="sous-titre">Hôtel Les Mélèzes SA, Champéry · version 2 : le tri</p>
 
   <!-- Bloc 1 : la case pour coller la clé OpenAI -->
   <div class="bloc">
@@ -44,26 +59,50 @@
     <ul id="liste-fichiers"></ul>
   </div>
 
-  <!-- Bloc 3 : la zone où s'afficheront les résultats aux étapes suivantes -->
+  <!-- Bloc 3 : NOUVEAU. Le tri : la limite de confiance, le bouton et le tableau des résultats -->
   <div class="bloc">
-    <h2>3. Le résultat</h2>
-    <p id="resultat">Le résultat s’affichera ici aux prochaines étapes.</p>
+    <h2>3. Le tri</h2>
+    <div class="ligne-reglage">
+      <label for="limite">Limite de confiance :</label>
+      <input type="number" id="limite" value="0.80" min="0" max="1" step="0.05">
+    </div>
+    <p class="aide">Entre 0 (pas sûr du tout) et 1 (très sûr). En dessous de cette limite, le document part « à trier à la main ».</p>
+    <p style="margin-top:16px"><button class="bouton" id="bouton-trier" disabled>Trier les documents</button></p>
+    <p id="message"></p>
+    <table id="tableau" hidden>
+      <thead><tr><th>Document</th><th>Réponse du modèle</th><th>Confiance</th><th>Décision finale</th></tr></thead>
+      <tbody id="lignes"></tbody>
+    </table>
   </div>
 </main>
 
 <script>
   // Le « cerveau » de la page : ce qui se passe quand vous cliquez ou collez quelque chose.
 
-  // 1. Quand une clé est collée, on affiche seulement si elle est là (jamais la clé elle-même).
+  // pdf.js a besoin d'un deuxième fichier (le « worker ») pour travailler.
+  pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+
   const caseCle = document.getElementById("cle");
   const etatCle = document.getElementById("etat-cle");
+  const choixPdf = document.getElementById("choix-pdf");
+  const liste = document.getElementById("liste-fichiers");
+  const boutonTrier = document.getElementById("bouton-trier");
+  const message = document.getElementById("message");
+  const tableau = document.getElementById("tableau");
+  const lignes = document.getElementById("lignes");
+
+  // Le bouton « Trier » ne marche que s'il y a une clé ET au moins un PDF.
+  function mettreAJourBouton() {
+    boutonTrier.disabled = !(caseCle.value.trim() && choixPdf.files.length > 0);
+  }
+
+  // 1. Quand une clé est collée, on affiche seulement si elle est là (jamais la clé elle-même).
   caseCle.addEventListener("input", function () {
     etatCle.textContent = caseCle.value.trim() ? "Clé collée." : "Aucune clé collée.";
+    mettreAJourBouton();
   });
 
   // 2. Quand des PDF sont choisis, on affiche leur nom et leur taille.
-  const choixPdf = document.getElementById("choix-pdf");
-  const liste = document.getElementById("liste-fichiers");
   choixPdf.addEventListener("change", function () {
     liste.innerHTML = "";
     for (const fichier of choixPdf.files) {
@@ -72,6 +111,109 @@
       ligne.textContent = fichier.name + " (" + tailleKo + " Ko)";
       liste.appendChild(ligne);
     }
+    mettreAJourBouton();
+  });
+
+  // 3a. Sortir le texte d'un PDF, page par page, avec pdf.js.
+  async function lireTexte(fichier) {
+    const donnees = await fichier.arrayBuffer();
+    const pdf = await pdfjsLib.getDocument({ data: donnees }).promise;
+    let texte = "";
+    for (let numero = 1; numero <= pdf.numPages; numero++) {
+      const page = await pdf.getPage(numero);
+      const contenu = await page.getTextContent();
+      texte += contenu.items.map(function (morceau) { return morceau.str; }).join(" ") + "\n";
+    }
+    return texte.trim();
+  }
+
+  // 3b. Demander à gpt-6-luna (API Decisions) : facture, offre ou autre ?
+  async function demanderType(texte, cle) {
+    const reponse = await fetch("https://api.openai.com/v1/decisions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer " + cle
+      },
+      body: JSON.stringify({
+        model: "gpt-6-luna",
+        input: texte,
+        questions: [{
+          type: "choice",
+          name: "type_document",
+          instructions: "Ce texte vient d’un document reçu par un hôtel. De quel type de document s’agit-il ?",
+          choices: [
+            { value: "facture", description: "Une facture : elle demande le paiement d’un montant pour un achat ou un service déjà fourni." },
+            { value: "offre", description: "Une offre ou un devis : elle propose des produits ou des services avec des prix, avant toute commande." },
+            { value: "autre", description: "Tout autre document : courrier, rappel, publicité, information, etc." }
+          ]
+        }]
+      })
+    });
+    // Si OpenAI répond par une erreur (clé fausse, plus de crédit…), on affiche son message.
+    if (!reponse.ok) {
+      let detail = "";
+      try { detail = (await reponse.json()).error.message; } catch (e) {}
+      throw new Error("Erreur " + reponse.status + (detail ? " : " + detail : ""));
+    }
+    const resultat = await reponse.json();
+    return resultat.answers[0];
+  }
+
+  // 3c. Ajouter une ligne dans le tableau des résultats.
+  function ajouterLigne(nom, reponseModele, confiance, decision) {
+    const ligne = document.createElement("tr");
+    ligne.innerHTML = "<td></td><td></td><td></td><td></td>";
+    ligne.children[0].textContent = nom;
+    ligne.children[1].textContent = reponseModele;
+    ligne.children[2].textContent = confiance;
+    const etiquette = document.createElement("span");
+    etiquette.className = "etiquette " + (decision === "à trier à la main" ? "main" : decision);
+    etiquette.textContent = decision;
+    ligne.children[3].appendChild(etiquette);
+    lignes.appendChild(ligne);
+    return ligne;
+  }
+
+  // 3d. Quand on clique sur « Trier » : chaque PDF, l'un après l'autre.
+  boutonTrier.addEventListener("click", async function () {
+    const cle = caseCle.value.trim();
+    const limite = parseFloat(document.getElementById("limite").value);
+    lignes.innerHTML = "";
+    tableau.hidden = false;
+    boutonTrier.disabled = true;
+
+    let numero = 0;
+    for (const fichier of choixPdf.files) {
+      numero++;
+      message.textContent = "Tri en cours : document " + numero + " sur " + choixPdf.files.length + "…";
+      try {
+        const texte = await lireTexte(fichier);
+
+        // Pas de texte lisible (par exemple un document scanné) : on ne devine pas.
+        if (!texte) {
+          ajouterLigne(fichier.name, "aucun texte lisible", "–", "à trier à la main");
+          continue;
+        }
+
+        const reponse = await demanderType(texte, cle);
+
+        // Le modèle peut refuser de répondre : dans ce cas, on ne devine pas non plus.
+        if (reponse.type !== "choice") {
+          ajouterLigne(fichier.name, "pas de réponse", "–", "à trier à la main");
+          continue;
+        }
+
+        // La règle de doute : si la confiance est trop basse, une personne décide.
+        const decision = reponse.confidence >= limite ? reponse.choice : "à trier à la main";
+        ajouterLigne(fichier.name, reponse.choice, reponse.confidence.toFixed(2), decision);
+      } catch (erreur) {
+        const ligne = ajouterLigne(fichier.name, erreur.message, "–", "à trier à la main");
+        ligne.children[1].className = "erreur";
+      }
+    }
+    message.textContent = "Tri terminé.";
+    mettreAJourBouton();
   });
 </script>
 </body>
