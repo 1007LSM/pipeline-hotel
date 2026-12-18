@@ -37,6 +37,9 @@
   .main { background: #FCE6D7; color: #8A3608; }
   .erreur { color: #B3261E; }
   .attention { color: #8A3608; font-weight: bold; }
+  .manque { color: #8A3608; font-style: italic; }
+  #tableau-facture td { white-space: nowrap; }
+  #tableau-facture td:nth-child(2) { white-space: normal; }
   #tableau-qr td:nth-child(2), #tableau-qr td:nth-child(3) { white-space: nowrap; }
   #tableau-qr td:nth-child(4) { word-break: break-all; }
   #message { margin-top: 12px; font-weight: bold; }
@@ -45,7 +48,7 @@
 <body>
 <main>
   <h1>Pipeline de documents</h1>
-  <p class="sous-titre">Hôtel Les Mélèzes SA, Champéry · version 3 : le tri et le QR-facture</p>
+  <p class="sous-titre">Hôtel Les Mélèzes SA, Champéry · version 4 : le tri, le QR-facture et la lecture des factures</p>
 
   <!-- Bloc 1 : la case pour coller la clé OpenAI -->
   <div class="bloc">
@@ -90,6 +93,17 @@
       <tbody id="lignes-qr"></tbody>
     </table>
   </div>
+
+  <!-- Bloc 5 : NOUVEAU. Le reste de la facture, lu par gpt-6-luna (API Responses) -->
+  <div class="bloc">
+    <h2>5. Les informations de la facture</h2>
+    <p class="aide">Lues par gpt-6-luna dans le PDF, pour chaque document trié comme « facture ». « non trouvé » veut dire que le modèle n’a pas trouvé l’information : il ne doit pas l’inventer.</p>
+    <p class="aide" id="aucune-lecture">Lancez le tri pour voir les informations.</p>
+    <table id="tableau-facture" hidden>
+      <thead><tr><th>Document</th><th>Fournisseur</th><th>Date</th><th>Numéro</th><th>Montant HT</th><th>TVA</th><th>Montant TTC</th></tr></thead>
+      <tbody id="lignes-facture"></tbody>
+    </table>
+  </div>
 </main>
 
 <script>
@@ -109,6 +123,9 @@
   const tableauQr = document.getElementById("tableau-qr");
   const lignesQr = document.getElementById("lignes-qr");
   const aucuneFacture = document.getElementById("aucune-facture");
+  const tableauFacture = document.getElementById("tableau-facture");
+  const lignesFacture = document.getElementById("lignes-facture");
+  const aucuneLecture = document.getElementById("aucune-lecture");
 
   // Le bouton « Trier » ne marche que s'il y a une clé ET au moins un PDF.
   function mettreAJourBouton() {
@@ -279,6 +296,112 @@
     }
   }
 
+  // 5a. La « fiche vide » que gpt-6-luna doit remplir : c'est le schéma JSON.
+  // Chaque case a un nom et un type. « null » veut dire : case vide, si l'information n'est pas dans le document.
+  const ficheFacture = {
+    type: "object",
+    properties: {
+      fournisseur: { type: ["string", "null"], description: "Nom de l’entreprise qui envoie la facture." },
+      date:        { type: ["string", "null"], description: "Date de la facture, au format AAAA-MM-JJ." },
+      numero:      { type: ["string", "null"], description: "Numéro de la facture, recopié tel quel." },
+      devise:      { type: ["string", "null"], description: "Monnaie des montants, par exemple CHF ou EUR." },
+      montant_ht:  { type: ["number", "null"], description: "Total sans la TVA." },
+      tva:         { type: ["number", "null"], description: "Montant total de la TVA (pas le taux en %)." },
+      montant_ttc: { type: ["number", "null"], description: "Total à payer, TVA comprise." }
+    },
+    required: ["fournisseur", "date", "numero", "devise", "montant_ht", "tva", "montant_ttc"],
+    additionalProperties: false
+  };
+
+  // 5b. Transformer le PDF en un long texte (base64), la forme qu'OpenAI demande pour recevoir un fichier.
+  function pdfEnTexte(fichier) {
+    return new Promise(function (reussi, echoue) {
+      const lecteur = new FileReader();
+      lecteur.onload = function () { reussi(lecteur.result); }; // donne « data:application/pdf;base64,… »
+      lecteur.onerror = function () { echoue(new Error("PDF illisible")); };
+      lecteur.readAsDataURL(fichier);
+    });
+  }
+
+  // 5c. Envoyer le PDF à gpt-6-luna (API Responses) avec la fiche vide à remplir.
+  async function lireFacture(fichier, cle) {
+    const pdf = await pdfEnTexte(fichier);
+    const reponse = await fetch("https://api.openai.com/v1/responses", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer " + cle
+      },
+      body: JSON.stringify({
+        model: "gpt-6-luna",
+        input: [{
+          role: "user",
+          content: [
+            { type: "input_file", filename: fichier.name, file_data: pdf },
+            { type: "input_text", text: "Voici une facture reçue par un hôtel. Remplis la fiche avec les informations écrites sur la facture. Recopie-les telles qu’elles sont écrites. Si une information n’est pas sur la facture, mets null : n’invente rien et ne calcule rien." }
+          ]
+        }],
+        text: { format: { type: "json_schema", name: "facture", strict: true, schema: ficheFacture } }
+      })
+    });
+    if (!reponse.ok) {
+      let detail = "";
+      try { detail = (await reponse.json()).error.message; } catch (e) {}
+      throw new Error("Erreur " + reponse.status + (detail ? " : " + detail : ""));
+    }
+    const resultat = await reponse.json();
+    // La réponse n'est pas complète (par exemple coupée en route) : on ne l'utilise pas.
+    if (resultat.status !== "completed") throw new Error("réponse incomplète");
+    // On cherche, dans la réponse, le message du modèle et son texte.
+    for (const morceau of resultat.output) {
+      if (morceau.type !== "message") continue;
+      for (const partie of morceau.content) {
+        if (partie.type === "refusal") throw new Error("le modèle a refusé de répondre");
+        if (partie.type === "output_text") return JSON.parse(partie.text); // la fiche remplie
+      }
+    }
+    throw new Error("aucune fiche dans la réponse");
+  }
+
+  // 5d. Afficher une valeur, ou « non trouvé » si la case est vide.
+  function caseFacture(ligne, valeur) {
+    const caseTableau = document.createElement("td");
+    if (valeur === null || valeur === undefined || valeur === "") {
+      caseTableau.textContent = "non trouvé";
+      caseTableau.className = "manque";
+    } else {
+      caseTableau.textContent = valeur;
+    }
+    ligne.appendChild(caseTableau);
+  }
+  function montant(nombre, devise) {
+    return nombre === null ? null : (devise ? devise + " " : "") + nombre.toFixed(2);
+  }
+
+  // 5e. Lire une facture et ajouter sa ligne dans le tableau.
+  async function traiterFacture(fichier, cle) {
+    tableauFacture.hidden = false;
+    aucuneLecture.hidden = true;
+    const ligne = document.createElement("tr");
+    caseFacture(ligne, fichier.name);
+    try {
+      const f = await lireFacture(fichier, cle);
+      caseFacture(ligne, f.fournisseur);
+      caseFacture(ligne, f.date);
+      caseFacture(ligne, f.numero);
+      caseFacture(ligne, montant(f.montant_ht, f.devise));
+      caseFacture(ligne, montant(f.tva, f.devise));
+      caseFacture(ligne, montant(f.montant_ttc, f.devise));
+    } catch (erreur) {
+      const caseErreur = document.createElement("td");
+      caseErreur.colSpan = 6;
+      caseErreur.className = "erreur";
+      caseErreur.textContent = erreur.message;
+      ligne.appendChild(caseErreur);
+    }
+    lignesFacture.appendChild(ligne);
+  }
+
   // 3d. Quand on clique sur « Trier » : chaque PDF, l'un après l'autre.
   boutonTrier.addEventListener("click", async function () {
     const cle = caseCle.value.trim();
@@ -288,6 +411,10 @@
     tableauQr.hidden = true;
     aucuneFacture.hidden = false;
     aucuneFacture.textContent = "Aucun document trié comme « facture ».";
+    lignesFacture.innerHTML = "";
+    tableauFacture.hidden = true;
+    aucuneLecture.hidden = false;
+    aucuneLecture.textContent = "Aucun document trié comme « facture ».";
     tableau.hidden = false;
     boutonTrier.disabled = true;
 
@@ -320,6 +447,10 @@
         if (decision === "facture") {
           message.textContent = "Lecture du QR code : document " + numero + " sur " + choixPdf.files.length + "…";
           await traiterQr(fichier);
+
+          // NOUVEAU : puis le reste de la facture, lu par gpt-6-luna.
+          message.textContent = "Lecture de la facture : document " + numero + " sur " + choixPdf.files.length + "…";
+          await traiterFacture(fichier, cle);
         }
       } catch (erreur) {
         const ligne = ajouterLigne(fichier.name, erreur.message, "–", "à trier à la main");
