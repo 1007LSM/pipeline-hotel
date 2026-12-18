@@ -6,6 +6,8 @@
 <title>Pipeline de documents – Hôtel Les Mélèzes</title>
 <!-- pdf.js : une bibliothèque gratuite qui sait ouvrir un PDF et en sortir le texte -->
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<!-- jsQR : une bibliothèque gratuite qui sait lire un QR code dans une image -->
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
 <style>
   /* L'apparence de la page : couleurs, tailles, espaces */
   body { font-family: Arial, sans-serif; background: #F4F6FB; color: #1B2545; margin: 0; padding: 32px 16px; }
@@ -34,13 +36,16 @@
   .autre { background: #E9ECF5; color: #1B2545; }
   .main { background: #FCE6D7; color: #8A3608; }
   .erreur { color: #B3261E; }
+  .attention { color: #8A3608; font-weight: bold; }
+  #tableau-qr td:nth-child(2), #tableau-qr td:nth-child(3) { white-space: nowrap; }
+  #tableau-qr td:nth-child(4) { word-break: break-all; }
   #message { margin-top: 12px; font-weight: bold; }
 </style>
 </head>
 <body>
 <main>
   <h1>Pipeline de documents</h1>
-  <p class="sous-titre">Hôtel Les Mélèzes SA, Champéry · version 2 : le tri</p>
+  <p class="sous-titre">Hôtel Les Mélèzes SA, Champéry · version 3 : le tri et le QR-facture</p>
 
   <!-- Bloc 1 : la case pour coller la clé OpenAI -->
   <div class="bloc">
@@ -74,6 +79,17 @@
       <tbody id="lignes"></tbody>
     </table>
   </div>
+
+  <!-- Bloc 4 : NOUVEAU. Le QR-facture, lu sans IA, seulement pour les documents triés comme « facture » -->
+  <div class="bloc">
+    <h2>4. Le QR-facture</h2>
+    <p class="aide">Lu par une bibliothèque, sans IA, pour chaque document trié comme « facture ».</p>
+    <p class="aide" id="aucune-facture">Lancez le tri pour voir les QR-factures.</p>
+    <table id="tableau-qr" hidden>
+      <thead><tr><th>Document</th><th>IBAN</th><th>Montant</th><th>Référence</th><th>Remarque</th></tr></thead>
+      <tbody id="lignes-qr"></tbody>
+    </table>
+  </div>
 </main>
 
 <script>
@@ -90,6 +106,9 @@
   const message = document.getElementById("message");
   const tableau = document.getElementById("tableau");
   const lignes = document.getElementById("lignes");
+  const tableauQr = document.getElementById("tableau-qr");
+  const lignesQr = document.getElementById("lignes-qr");
+  const aucuneFacture = document.getElementById("aucune-facture");
 
   // Le bouton « Trier » ne marche que s'il y a une clé ET au moins un PDF.
   function mettreAJourBouton() {
@@ -175,11 +194,100 @@
     return ligne;
   }
 
+  // 4a. Chercher un QR code dans le PDF : chaque page devient une image, puis jsQR la lit.
+  async function chercherQr(fichier) {
+    const donnees = await fichier.arrayBuffer();
+    const pdf = await pdfjsLib.getDocument({ data: donnees }).promise;
+    // On commence par la dernière page : c'est là que se trouve d'habitude le bulletin de paiement.
+    for (let numero = pdf.numPages; numero >= 1; numero--) {
+      const page = await pdf.getPage(numero);
+      // On essaie d'abord une image nette, puis une image encore plus grande si rien n'est trouvé.
+      for (const agrandissement of [3, 5]) {
+        const vue = page.getViewport({ scale: agrandissement });
+        const dessin = document.createElement("canvas");
+        dessin.width = vue.width;
+        dessin.height = vue.height;
+        const pinceau = dessin.getContext("2d", { willReadFrequently: true });
+        await page.render({ canvasContext: pinceau, viewport: vue }).promise;
+        const image = pinceau.getImageData(0, 0, dessin.width, dessin.height);
+        const code = jsQR(image.data, image.width, image.height);
+        if (code) return code.data;
+      }
+    }
+    return null; // Aucun QR code trouvé sur aucune page.
+  }
+
+  // 4b. Comprendre le contenu d'un QR-facture suisse.
+  // Ce contenu est un texte, une information par ligne, toujours dans le même ordre.
+  function lireQrFacture(contenu) {
+    const ligne = contenu.split(/\r?\n/);
+    if (ligne[0] !== "SPC") return null; // Ce n'est pas un QR-facture suisse.
+    return {
+      iban: ligne[3] || "",              // 4e ligne : le compte qui reçoit l'argent
+      montant: ligne[18] || "",          // 19e ligne : le montant (peut être vide)
+      devise: ligne[19] || "",           // 20e ligne : CHF ou EUR
+      typeReference: ligne[27] || "",    // 28e ligne : QRR, SCOR ou NON (pas de référence)
+      reference: ligne[28] || ""         // 29e ligne : la référence de paiement
+    };
+  }
+
+  // 4c. Afficher un IBAN par groupes de 4 caractères, pour qu'il soit facile à comparer.
+  function iban4(iban) {
+    return iban.replace(/(.{4})/g, "$1 ").trim();
+  }
+
+  // 4d. Ajouter une ligne dans le tableau des QR-factures.
+  function ajouterLigneQr(nom, iban, montant, reference, remarque, important) {
+    const ligne = document.createElement("tr");
+    for (const valeur of [nom, iban, montant, reference, remarque]) {
+      const caseTableau = document.createElement("td");
+      caseTableau.textContent = valeur;
+      ligne.appendChild(caseTableau);
+    }
+    if (important) ligne.children[4].className = "attention";
+    lignesQr.appendChild(ligne);
+  }
+
+  // 4e. Lire le QR-facture d'un document, et noter ce qui manque.
+  async function traiterQr(fichier) {
+    tableauQr.hidden = false;
+    aucuneFacture.hidden = true;
+    try {
+      const contenu = await chercherQr(fichier);
+      if (!contenu) {
+        ajouterLigneQr(fichier.name, "–", "–", "–", "aucun QR code trouvé", true);
+        return;
+      }
+      const qr = lireQrFacture(contenu);
+      if (!qr) {
+        ajouterLigneQr(fichier.name, "–", "–", "–", "un QR code, mais pas un QR-facture", true);
+        return;
+      }
+      const remarques = [];
+      if (!qr.montant) remarques.push("pas de montant dans le QR");
+      if (qr.typeReference === "NON" || !qr.reference) remarques.push("pas de référence");
+      ajouterLigneQr(
+        fichier.name,
+        iban4(qr.iban),
+        qr.montant ? qr.devise + " " + qr.montant : "–",
+        qr.reference || "–",
+        remarques.length ? remarques.join(", ") : "QR lu",
+        !qr.montant
+      );
+    } catch (erreur) {
+      ajouterLigneQr(fichier.name, "–", "–", "–", "erreur de lecture : " + erreur.message, true);
+    }
+  }
+
   // 3d. Quand on clique sur « Trier » : chaque PDF, l'un après l'autre.
   boutonTrier.addEventListener("click", async function () {
     const cle = caseCle.value.trim();
     const limite = parseFloat(document.getElementById("limite").value);
     lignes.innerHTML = "";
+    lignesQr.innerHTML = "";
+    tableauQr.hidden = true;
+    aucuneFacture.hidden = false;
+    aucuneFacture.textContent = "Aucun document trié comme « facture ».";
     tableau.hidden = false;
     boutonTrier.disabled = true;
 
@@ -207,6 +315,12 @@
         // La règle de doute : si la confiance est trop basse, une personne décide.
         const decision = reponse.confidence >= limite ? reponse.choice : "à trier à la main";
         ajouterLigne(fichier.name, reponse.choice, reponse.confidence.toFixed(2), decision);
+
+        // NOUVEAU : si c'est une facture, on lit son QR code (sans IA).
+        if (decision === "facture") {
+          message.textContent = "Lecture du QR code : document " + numero + " sur " + choixPdf.files.length + "…";
+          await traiterQr(fichier);
+        }
       } catch (erreur) {
         const ligne = ajouterLigne(fichier.name, erreur.message, "–", "à trier à la main");
         ligne.children[1].className = "erreur";
