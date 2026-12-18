@@ -40,6 +40,11 @@
   .manque { color: #8A3608; font-style: italic; }
   #tableau-facture td { white-space: nowrap; }
   #tableau-facture td:nth-child(2) { white-space: normal; }
+  .offre-fiche { border: 1px solid #D5DAE6; border-radius: 10px; padding: 14px 16px; margin-top: 14px; }
+  .offre-fiche h3 { font-size: 16px; margin: 0 0 6px; }
+  .offre-fiche p { margin: 2px 0; }
+  .offre-fiche td:nth-child(n+2) { white-space: nowrap; text-align: right; }
+  .offre-fiche th:nth-child(n+2) { text-align: right; }
   #tableau-qr td:nth-child(2), #tableau-qr td:nth-child(3) { white-space: nowrap; }
   #tableau-qr td:nth-child(4) { word-break: break-all; }
   #message { margin-top: 12px; font-weight: bold; }
@@ -48,7 +53,7 @@
 <body>
 <main>
   <h1>Pipeline de documents</h1>
-  <p class="sous-titre">Hôtel Les Mélèzes SA, Champéry · version 4 : le tri, le QR-facture et la lecture des factures</p>
+  <p class="sous-titre">Hôtel Les Mélèzes SA, Champéry · version 5 : le tri, les factures et les offres</p>
 
   <!-- Bloc 1 : la case pour coller la clé OpenAI -->
   <div class="bloc">
@@ -104,6 +109,14 @@
       <tbody id="lignes-facture"></tbody>
     </table>
   </div>
+
+  <!-- Bloc 6 : NOUVEAU. Les offres, lues par gpt-6-luna (même technique que les factures) -->
+  <div class="bloc">
+    <h2>6. Les offres</h2>
+    <p class="aide">Lues par gpt-6-luna dans le PDF, pour chaque document trié comme « offre ». Une fiche par offre, avec toutes ses lignes.</p>
+    <p class="aide" id="aucune-offre">Lancez le tri pour voir les offres.</p>
+    <div id="liste-offres"></div>
+  </div>
 </main>
 
 <script>
@@ -126,6 +139,8 @@
   const tableauFacture = document.getElementById("tableau-facture");
   const lignesFacture = document.getElementById("lignes-facture");
   const aucuneLecture = document.getElementById("aucune-lecture");
+  const listeOffres = document.getElementById("liste-offres");
+  const aucuneOffre = document.getElementById("aucune-offre");
 
   // Le bouton « Trier » ne marche que s'il y a une clé ET au moins un PDF.
   function mettreAJourBouton() {
@@ -323,8 +338,9 @@
     });
   }
 
-  // 5c. Envoyer le PDF à gpt-6-luna (API Responses) avec la fiche vide à remplir.
-  async function lireFacture(fichier, cle) {
+  // 5c. Envoyer un PDF à gpt-6-luna (API Responses) avec une consigne et une fiche vide à remplir.
+  // Cette partie sert pour les factures ET pour les offres : seules la consigne et la fiche changent.
+  async function lireAvecModele(fichier, cle, consigne, nomFiche, fiche) {
     const pdf = await pdfEnTexte(fichier);
     const reponse = await fetch("https://api.openai.com/v1/responses", {
       method: "POST",
@@ -338,10 +354,10 @@
           role: "user",
           content: [
             { type: "input_file", filename: fichier.name, file_data: pdf },
-            { type: "input_text", text: "Voici une facture reçue par un hôtel. Remplis la fiche avec les informations écrites sur la facture. Recopie-les telles qu’elles sont écrites. Si une information n’est pas sur la facture, mets null : n’invente rien et ne calcule rien." }
+            { type: "input_text", text: consigne }
           ]
         }],
-        text: { format: { type: "json_schema", name: "facture", strict: true, schema: ficheFacture } }
+        text: { format: { type: "json_schema", name: nomFiche, strict: true, schema: fiche } }
       })
     });
     if (!reponse.ok) {
@@ -361,6 +377,13 @@
       }
     }
     throw new Error("aucune fiche dans la réponse");
+  }
+
+  // La consigne pour les factures.
+  function lireFacture(fichier, cle) {
+    return lireAvecModele(fichier, cle,
+      "Voici une facture reçue par un hôtel. Remplis la fiche avec les informations écrites sur la facture. Recopie-les telles qu’elles sont écrites. Si une information n’est pas sur la facture, mets null : n’invente rien et ne calcule rien.",
+      "facture", ficheFacture);
   }
 
   // 5d. Afficher une valeur, ou « non trouvé » si la case est vide.
@@ -402,6 +425,95 @@
     lignesFacture.appendChild(ligne);
   }
 
+  // 6a. La fiche vide pour une offre : les informations du haut, puis une liste de lignes.
+  // On ne sait pas d'avance combien de lignes il y aura : c'est pour cela que « lignes » est une liste (« array »).
+  const ficheOffre = {
+    type: "object",
+    properties: {
+      fournisseur: { type: ["string", "null"], description: "Nom de l’entreprise qui fait l’offre." },
+      date:        { type: ["string", "null"], description: "Date de l’offre, au format AAAA-MM-JJ." },
+      validite:    { type: ["string", "null"], description: "Jusqu’à quand l’offre est valable, recopié tel quel (une date ou une durée, par exemple « 30 jours »)." },
+      devise:      { type: ["string", "null"], description: "Monnaie des prix, par exemple CHF ou EUR." },
+      lignes: {
+        type: "array",
+        description: "Toutes les lignes de produits ou de services de l’offre, dans l’ordre, sans en oublier aucune.",
+        items: {
+          type: "object",
+          properties: {
+            designation:   { type: ["string", "null"], description: "Nom du produit ou du service." },
+            quantite:      { type: ["number", "null"], description: "Quantité." },
+            prix_unitaire: { type: ["number", "null"], description: "Prix d’une seule unité, s’il est écrit." },
+            prix_total:    { type: ["number", "null"], description: "Prix total de la ligne, s’il est écrit." }
+          },
+          required: ["designation", "quantite", "prix_unitaire", "prix_total"],
+          additionalProperties: false
+        }
+      }
+    },
+    required: ["fournisseur", "date", "validite", "devise", "lignes"],
+    additionalProperties: false
+  };
+
+  // 6b. La consigne pour les offres.
+  function lireOffre(fichier, cle) {
+    return lireAvecModele(fichier, cle,
+      "Voici une offre (un devis) reçue par un hôtel. Remplis la fiche avec les informations écrites sur l’offre. Recopie toutes les lignes de produits ou de services, dans l’ordre, sans en oublier, même si l’offre tient sur plusieurs pages. N’ajoute pas les lignes de total, de rabais ou de TVA. Si une information n’est pas écrite, mets null : n’invente rien et ne calcule rien.",
+      "offre", ficheOffre);
+  }
+
+  // 6c. Afficher une valeur dans une case, ou « non trouvé » si elle est vide.
+  function texteOuManque(element, valeur) {
+    if (valeur === null || valeur === undefined || valeur === "") {
+      element.textContent = "non trouvé";
+      element.className = "manque";
+    } else {
+      element.textContent = valeur;
+    }
+  }
+
+  // 6d. Lire une offre et afficher sa fiche : les informations du haut, puis le tableau des lignes.
+  async function traiterOffre(fichier, cle) {
+    aucuneOffre.hidden = true;
+    const carte = document.createElement("div");
+    carte.className = "offre-fiche";
+    const titre = document.createElement("h3");
+    titre.textContent = fichier.name;
+    carte.appendChild(titre);
+    try {
+      const o = await lireOffre(fichier, cle);
+      for (const [nom, valeur] of [["Fournisseur", o.fournisseur], ["Date", o.date], ["Validité", o.validite]]) {
+        const ligneInfo = document.createElement("p");
+        ligneInfo.textContent = nom + " : ";
+        const valeurInfo = document.createElement("span");
+        texteOuManque(valeurInfo, valeur);
+        ligneInfo.appendChild(valeurInfo);
+        carte.appendChild(ligneInfo);
+      }
+      const compte = document.createElement("p");
+      compte.innerHTML = "<b></b>";
+      compte.firstChild.textContent = o.lignes.length + " ligne(s) lue(s). Comptez les lignes de l’offre : est-ce le même nombre ?";
+      carte.appendChild(compte);
+      const tableauLignes = document.createElement("table");
+      tableauLignes.innerHTML = "<thead><tr><th>Désignation</th><th>Quantité</th><th>Prix unitaire</th><th>Prix total</th></tr></thead><tbody></tbody>";
+      for (const l of o.lignes) {
+        const ligne = document.createElement("tr");
+        for (const valeur of [l.designation, l.quantite, montant(l.prix_unitaire, o.devise), montant(l.prix_total, o.devise)]) {
+          const caseTableau = document.createElement("td");
+          texteOuManque(caseTableau, valeur);
+          ligne.appendChild(caseTableau);
+        }
+        tableauLignes.tBodies[0].appendChild(ligne);
+      }
+      carte.appendChild(tableauLignes);
+    } catch (erreur) {
+      const texteErreur = document.createElement("p");
+      texteErreur.className = "erreur";
+      texteErreur.textContent = erreur.message;
+      carte.appendChild(texteErreur);
+    }
+    listeOffres.appendChild(carte);
+  }
+
   // 3d. Quand on clique sur « Trier » : chaque PDF, l'un après l'autre.
   boutonTrier.addEventListener("click", async function () {
     const cle = caseCle.value.trim();
@@ -415,6 +527,9 @@
     tableauFacture.hidden = true;
     aucuneLecture.hidden = false;
     aucuneLecture.textContent = "Aucun document trié comme « facture ».";
+    listeOffres.innerHTML = "";
+    aucuneOffre.hidden = false;
+    aucuneOffre.textContent = "Aucun document trié comme « offre ».";
     tableau.hidden = false;
     boutonTrier.disabled = true;
 
@@ -451,6 +566,12 @@
           // NOUVEAU : puis le reste de la facture, lu par gpt-6-luna.
           message.textContent = "Lecture de la facture : document " + numero + " sur " + choixPdf.files.length + "…";
           await traiterFacture(fichier, cle);
+        }
+
+        // NOUVEAU : si c'est une offre, gpt-6-luna lit ses informations et toutes ses lignes.
+        if (decision === "offre") {
+          message.textContent = "Lecture de l’offre : document " + numero + " sur " + choixPdf.files.length + "…";
+          await traiterOffre(fichier, cle);
         }
       } catch (erreur) {
         const ligne = ajouterLigne(fichier.name, erreur.message, "–", "à trier à la main");
