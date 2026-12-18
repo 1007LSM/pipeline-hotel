@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pipeline de documents – Hôtel Les Mélèzes</title>
+<style>
+  /* L'apparence de la page : couleurs, tailles, espaces */
+  body { font-family: Arial, sans-serif; background: #F4F6FB; color: #1B2545; margin: 0; padding: 32px 16px; }
+  main { max-width: 760px; margin: 0 auto; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  .sous-titre { color: #5B6478; margin: 0 0 28px; }
+  .bloc { background: #fff; border: 1px solid #D5DAE6; border-radius: 12px; padding: 20px 24px; margin-bottom: 18px; }
+  h2 { font-size: 18px; margin: 0 0 12px; }
+  label { font-weight: bold; display: block; margin-bottom: 6px; }
+  input[type="password"] { width: 100%; box-sizing: border-box; padding: 10px; font-size: 16px; border: 1px solid #B9C0D0; border-radius: 8px; }
+  .aide { color: #5B6478; font-size: 14px; margin: 8px 0 0; }
+  .bouton { display: inline-block; background: #2456C7; color: #fff; padding: 10px 18px; border-radius: 8px; cursor: pointer; font-weight: bold; }
+  #choix-pdf { display: none; }
+  ul { padding-left: 20px; margin: 12px 0 0; }
+  li { margin: 4px 0; }
+  #resultat { color: #5B6478; font-style: italic; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Pipeline de documents</h1>
+  <p class="sous-titre">Hôtel Les Mélèzes SA, Champéry · page de départ</p>
+
+  <!-- Bloc 1 : la case pour coller la clé OpenAI -->
+  <div class="bloc">
+    <h2>1. Votre clé OpenAI</h2>
+    <label for="cle">Collez votre clé ici :</label>
+    <input type="password" id="cle" autocomplete="off">
+    <p class="aide">La clé reste dans cette page ouverte. Elle n’est écrite nulle part dans le code et disparaît si vous fermez ou rechargez la page.</p>
+    <p class="aide" id="etat-cle">Aucune clé collée.</p>
+  </div>
+
+  <!-- Bloc 2 : le bouton pour choisir les PDF, et la liste des fichiers choisis -->
+  <div class="bloc">
+    <h2>2. Les documents</h2>
+    <label class="bouton" for="choix-pdf">Choisir les PDF</label>
+    <input type="file" id="choix-pdf" accept="application/pdf" multiple>
+    <ul id="liste-fichiers"></ul>
+  </div>
+
+  <!-- Bloc 3 : la zone où s'afficheront les résultats aux étapes suivantes -->
+  <div class="bloc">
+    <h2>3. Le résultat</h2>
+    <p id="resultat">Le résultat s’affichera ici aux prochaines étapes.</p>
+  </div>
+</main>
+
+<script>
+  // Le « cerveau » de la page : ce qui se passe quand vous cliquez ou collez quelque chose.
+
+  // 1. Quand une clé est collée, on affiche seulement si elle est là (jamais la clé elle-même).
+  const caseCle = document.getElementById("cle");
+  const etatCle = document.getElementById("etat-cle");
+  caseCle.addEventListener("input", function () {
+    etatCle.textContent = caseCle.value.trim() ? "Clé collée." : "Aucune clé collée.";
+  });
+
+  // 2. Quand des PDF sont choisis, on affiche leur nom et leur taille.
+  const choixPdf = document.getElementById("choix-pdf");
+  const liste = document.getElementById("liste-fichiers");
+  choixPdf.addEventListener("change", function () {
+    liste.innerHTML = "";
+    for (const fichier of choixPdf.files) {
+      const ligne = document.createElement("li");
+      const tailleKo = Math.round(fichier.size / 1024);
+      ligne.textContent = fichier.name + " (" + tailleKo + " Ko)";
+      liste.appendChild(ligne);
+    }
+  });
+</script>
+</body>
+</html>
