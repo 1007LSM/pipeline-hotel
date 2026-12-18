@@ -45,6 +45,16 @@
   .offre-fiche p { margin: 2px 0; }
   .offre-fiche td:nth-child(n+2) { white-space: nowrap; text-align: right; }
   .offre-fiche th:nth-child(n+2) { text-align: right; }
+  .ok { background: #DFF1DD; color: #1F5A22; }
+  .verifier { background: #FFE2DE; color: #9A1F17; }
+  #tableau-final { table-layout: fixed; }
+  #tableau-final th:nth-child(6) { width: 36%; }
+  #tableau-final td { overflow-wrap: anywhere; }
+  #tableau-final th:nth-child(5) { width: 96px; }
+  details summary { cursor: pointer; color: #2456C7; font-weight: bold; }
+  details ul { margin: 8px 0 0; padding-left: 18px; font-size: 14px; }
+  .raison { color: #9A1F17; }
+  #bilan { font-weight: bold; margin: 0; }
   #tableau-qr td:nth-child(2), #tableau-qr td:nth-child(3) { white-space: nowrap; }
   #tableau-qr td:nth-child(4) { word-break: break-all; }
   #message { margin-top: 12px; font-weight: bold; }
@@ -53,7 +63,7 @@
 <body>
 <main>
   <h1>Pipeline de documents</h1>
-  <p class="sous-titre">Hôtel Les Mélèzes SA, Champéry · version 5 : le tri, les factures et les offres</p>
+  <p class="sous-titre">Hôtel Les Mélèzes SA, Champéry · version 6 : avec les contrôles et le tableau final</p>
 
   <!-- Bloc 1 : la case pour coller la clé OpenAI -->
   <div class="bloc">
@@ -117,6 +127,18 @@
     <p class="aide" id="aucune-offre">Lancez le tri pour voir les offres.</p>
     <div id="liste-offres"></div>
   </div>
+
+  <!-- Bloc 7 : NOUVEAU. Le tableau final : une ligne par document, avec le statut calculé par le programme -->
+  <div class="bloc">
+    <h2>7. Le tableau final</h2>
+    <p class="aide">Une ligne par document. Le statut est calculé par le programme, pas par l’IA. Cliquez sur « Voir la fiche » pour tout le détail et la raison du statut.</p>
+    <p class="aide" id="aucun-final">Lancez le tri pour voir le tableau final.</p>
+    <p id="bilan" hidden></p>
+    <table id="tableau-final" hidden>
+      <thead><tr><th>Document</th><th>Type</th><th>Fournisseur</th><th>Montant</th><th>Statut</th><th>Fiche</th></tr></thead>
+      <tbody id="lignes-final"></tbody>
+    </table>
+  </div>
 </main>
 
 <script>
@@ -141,6 +163,10 @@
   const aucuneLecture = document.getElementById("aucune-lecture");
   const listeOffres = document.getElementById("liste-offres");
   const aucuneOffre = document.getElementById("aucune-offre");
+  const tableauFinal = document.getElementById("tableau-final");
+  const lignesFinal = document.getElementById("lignes-final");
+  const aucunFinal = document.getElementById("aucun-final");
+  const bilan = document.getElementById("bilan");
 
   // Le bouton « Trier » ne marche que s'il y a une clé ET au moins un PDF.
   function mettreAJourBouton() {
@@ -288,12 +314,12 @@
       const contenu = await chercherQr(fichier);
       if (!contenu) {
         ajouterLigneQr(fichier.name, "–", "–", "–", "aucun QR code trouvé", true);
-        return;
+        return { probleme: "aucun QR code trouvé" };
       }
       const qr = lireQrFacture(contenu);
       if (!qr) {
         ajouterLigneQr(fichier.name, "–", "–", "–", "un QR code, mais pas un QR-facture", true);
-        return;
+        return { probleme: "le QR code n’est pas un QR-facture" };
       }
       const remarques = [];
       if (!qr.montant) remarques.push("pas de montant dans le QR");
@@ -306,8 +332,10 @@
         remarques.length ? remarques.join(", ") : "QR lu",
         !qr.montant
       );
+      return { qr: qr };
     } catch (erreur) {
       ajouterLigneQr(fichier.name, "–", "–", "–", "erreur de lecture : " + erreur.message, true);
+      return { probleme: "erreur de lecture du QR code" };
     }
   }
 
@@ -407,8 +435,10 @@
     aucuneLecture.hidden = true;
     const ligne = document.createElement("tr");
     caseFacture(ligne, fichier.name);
+    let resultat;
     try {
       const f = await lireFacture(fichier, cle);
+      resultat = { facture: f };
       caseFacture(ligne, f.fournisseur);
       caseFacture(ligne, f.date);
       caseFacture(ligne, f.numero);
@@ -421,8 +451,10 @@
       caseErreur.className = "erreur";
       caseErreur.textContent = erreur.message;
       ligne.appendChild(caseErreur);
+      resultat = { probleme: "lecture de la facture impossible (" + erreur.message + ")" };
     }
     lignesFacture.appendChild(ligne);
+    return resultat;
   }
 
   // 6a. La fiche vide pour une offre : les informations du haut, puis une liste de lignes.
@@ -479,8 +511,10 @@
     const titre = document.createElement("h3");
     titre.textContent = fichier.name;
     carte.appendChild(titre);
+    let resultat;
     try {
       const o = await lireOffre(fichier, cle);
+      resultat = { offre: o };
       for (const [nom, valeur] of [["Fournisseur", o.fournisseur], ["Date", o.date], ["Validité", o.validite]]) {
         const ligneInfo = document.createElement("p");
         ligneInfo.textContent = nom + " : ";
@@ -510,8 +544,169 @@
       texteErreur.className = "erreur";
       texteErreur.textContent = erreur.message;
       carte.appendChild(texteErreur);
+      resultat = { probleme: "lecture de l’offre impossible (" + erreur.message + ")" };
     }
     listeOffres.appendChild(carte);
+    return resultat;
+  }
+
+  // 7a. Deux nombres sont-ils égaux, à quelques centimes près (les arrondis) ?
+  function presqueEgal(a, b, ecartPermis) {
+    return Math.abs(a - b) <= ecartPermis;
+  }
+  function vide(valeur) {
+    return valeur === null || valeur === undefined || valeur === "";
+  }
+
+  // 7b. LES CONTRÔLES. Chaque règle qui n'est pas respectée ajoute une raison.
+  // Aucune raison = « ok ». Au moins une raison = « à vérifier ».
+  // C'est ici que vous pouvez ajouter, enlever ou changer des règles.
+  function controler(doc) {
+    const raisons = [];
+
+    // Règle 1 : un document que le tri n'a pas su classer doit être regardé par une personne.
+    if (doc.decision === "à trier à la main") {
+      raisons.push("à trier à la main (" + doc.raisonTri + ")");
+      return raisons;
+    }
+
+    // Règles pour une facture
+    if (doc.decision === "facture") {
+      const f = doc.facture;
+      const qr = doc.qr;
+      if (doc.problemes) raisons.push(...doc.problemes);
+
+      if (f) {
+        // Règle 2 : les informations indispensables sont là.
+        if (vide(f.fournisseur)) raisons.push("fournisseur non trouvé");
+        if (vide(f.date)) raisons.push("date non trouvée");
+        if (vide(f.numero)) raisons.push("numéro de facture non trouvé");
+        if (vide(f.montant_ttc)) raisons.push("total à payer (TTC) non trouvé");
+
+        // Règle 3 : montant HT + TVA = montant TTC (5 centimes d'écart permis pour les arrondis).
+        if (!vide(f.montant_ht) && !vide(f.tva) && !vide(f.montant_ttc) &&
+            !presqueEgal(f.montant_ht + f.tva, f.montant_ttc, 0.05)) {
+          raisons.push("HT + TVA (" + (f.montant_ht + f.tva).toFixed(2) + ") ≠ TTC (" + f.montant_ttc.toFixed(2) + ")");
+        }
+      }
+
+      if (qr) {
+        // Règle 4 : le montant du QR code = le total de la facture (l'exemple de la consigne).
+        if (vide(qr.montant)) {
+          raisons.push("pas de montant dans le QR code : comparaison impossible");
+        } else if (f && !vide(f.montant_ttc) && !presqueEgal(parseFloat(qr.montant), f.montant_ttc, 0.005)) {
+          raisons.push("montant du QR (" + qr.montant + ") ≠ total de la facture (" + f.montant_ttc.toFixed(2) + ")");
+        }
+        // Règle 5 : la devise du QR code = la devise de la facture.
+        if (f && !vide(f.devise) && !vide(qr.devise) && f.devise.toUpperCase() !== qr.devise.toUpperCase()) {
+          raisons.push("devise du QR (" + qr.devise + ") ≠ devise de la facture (" + f.devise + ")");
+        }
+      }
+    }
+
+    // Règles pour une offre
+    if (doc.decision === "offre") {
+      const o = doc.offre;
+      if (doc.problemes) raisons.push(...doc.problemes);
+      if (o) {
+        // Règle 6 : les informations indispensables sont là, et il y a au moins une ligne.
+        if (vide(o.fournisseur)) raisons.push("fournisseur non trouvé");
+        if (vide(o.date)) raisons.push("date non trouvée");
+        if (o.lignes.length === 0) raisons.push("aucune ligne lue");
+
+        // Règle 7 : sur chaque ligne, quantité × prix unitaire = prix total.
+        o.lignes.forEach(function (l, i) {
+          if (!vide(l.quantite) && !vide(l.prix_unitaire) && !vide(l.prix_total) &&
+              !presqueEgal(l.quantite * l.prix_unitaire, l.prix_total, 0.05)) {
+            raisons.push("ligne " + (i + 1) + " : " + l.quantite + " × " + l.prix_unitaire.toFixed(2) + " ≠ " + l.prix_total.toFixed(2));
+          }
+          if (vide(l.designation)) raisons.push("ligne " + (i + 1) + " : désignation non trouvée");
+        });
+      }
+    }
+
+    // Un document trié comme « autre » avec assez de confiance : rien à lire, donc rien à contrôler.
+    return raisons;
+  }
+
+  // 7c. Ajouter un élément dans la liste détaillée d'une fiche.
+  function elementFiche(liste, nom, valeur) {
+    const element = document.createElement("li");
+    element.textContent = nom + " : " + (vide(valeur) ? "non trouvé" : valeur);
+    liste.appendChild(element);
+  }
+
+  // 7d. Construire le tableau final : une ligne et une fiche par document.
+  function afficherTableauFinal(documents) {
+    lignesFinal.innerHTML = "";
+    let nombreOk = 0;
+    for (const doc of documents) {
+      const raisons = controler(doc);
+      const statut = raisons.length === 0 ? "ok" : "à vérifier";
+      if (statut === "ok") nombreOk++;
+
+      const f = doc.facture, o = doc.offre;
+      const fournisseur = f ? f.fournisseur : o ? o.fournisseur : null;
+      let total = null;
+      if (f && !vide(f.montant_ttc)) total = montant(f.montant_ttc, f.devise);
+      if (o) {
+        const prix = o.lignes.map(function (l) { return l.prix_total; });
+        if (prix.length && prix.every(function (p) { return !vide(p); })) {
+          total = montant(prix.reduce(function (a, b) { return a + b; }, 0), o.devise) + " (somme)";
+        }
+      }
+
+      const ligne = document.createElement("tr");
+      for (const valeur of [doc.nom, doc.decision, vide(fournisseur) ? "–" : fournisseur, total || "–"]) {
+        const caseTableau = document.createElement("td");
+        caseTableau.textContent = valeur;
+        ligne.appendChild(caseTableau);
+      }
+      const caseStatut = document.createElement("td");
+      const etiquette = document.createElement("span");
+      etiquette.className = "etiquette " + (statut === "ok" ? "ok" : "verifier");
+      etiquette.textContent = statut;
+      caseStatut.appendChild(etiquette);
+      ligne.appendChild(caseStatut);
+
+      // La fiche détaillée, qui s'ouvre d'un clic.
+      const caseFiche = document.createElement("td");
+      const details = document.createElement("details");
+      details.innerHTML = "<summary>Voir la fiche</summary><ul></ul>";
+      const liste = details.querySelector("ul");
+      elementFiche(liste, "Tri", doc.decision + (doc.confiance ? " (confiance " + doc.confiance + ")" : ""));
+      if (doc.qr) {
+        elementFiche(liste, "IBAN (QR)", iban4(doc.qr.iban));
+        elementFiche(liste, "Montant (QR)", doc.qr.montant ? doc.qr.devise + " " + doc.qr.montant : null);
+        elementFiche(liste, "Référence (QR)", doc.qr.reference);
+      }
+      if (f) {
+        elementFiche(liste, "Numéro", f.numero);
+        elementFiche(liste, "Date", f.date);
+        elementFiche(liste, "Montant HT", montant(f.montant_ht, f.devise));
+        elementFiche(liste, "TVA", montant(f.tva, f.devise));
+        elementFiche(liste, "Montant TTC", montant(f.montant_ttc, f.devise));
+      }
+      if (o) {
+        elementFiche(liste, "Date", o.date);
+        elementFiche(liste, "Validité", o.validite);
+        elementFiche(liste, "Nombre de lignes", String(o.lignes.length));
+      }
+      for (const raison of raisons) {
+        const element = document.createElement("li");
+        element.className = "raison";
+        element.textContent = "À vérifier : " + raison;
+        liste.appendChild(element);
+      }
+      if (raisons.length === 0) elementFiche(liste, "Contrôles", "tous réussis");
+      caseFiche.appendChild(details);
+      ligne.appendChild(caseFiche);
+      lignesFinal.appendChild(ligne);
+    }
+    tableauFinal.hidden = false;
+    aucunFinal.hidden = true;
+    bilan.hidden = false;
+    bilan.textContent = nombreOk + " document(s) ok, " + (documents.length - nombreOk) + " à vérifier, sur " + documents.length + ".";
   }
 
   // 3d. Quand on clique sur « Trier » : chaque PDF, l'un après l'autre.
@@ -532,6 +727,13 @@
     aucuneOffre.textContent = "Aucun document trié comme « offre ».";
     tableau.hidden = false;
     boutonTrier.disabled = true;
+    tableauFinal.hidden = true;
+    bilan.hidden = true;
+    aucunFinal.hidden = false;
+    aucunFinal.textContent = "Le tableau final apparaîtra à la fin du tri.";
+
+    // NOUVEAU : on garde ici tout ce qu'on apprend sur chaque document, pour les contrôles de la fin.
+    const documents = [];
 
     let numero = 0;
     for (const fichier of choixPdf.files) {
@@ -543,6 +745,7 @@
         // Pas de texte lisible (par exemple un document scanné) : on ne devine pas.
         if (!texte) {
           ajouterLigne(fichier.name, "aucun texte lisible", "–", "à trier à la main");
+          documents.push({ nom: fichier.name, decision: "à trier à la main", raisonTri: "aucun texte lisible" });
           continue;
         }
 
@@ -551,33 +754,44 @@
         // Le modèle peut refuser de répondre : dans ce cas, on ne devine pas non plus.
         if (reponse.type !== "choice") {
           ajouterLigne(fichier.name, "pas de réponse", "–", "à trier à la main");
+          documents.push({ nom: fichier.name, decision: "à trier à la main", raisonTri: "le modèle n’a pas répondu" });
           continue;
         }
 
         // La règle de doute : si la confiance est trop basse, une personne décide.
         const decision = reponse.confidence >= limite ? reponse.choice : "à trier à la main";
         ajouterLigne(fichier.name, reponse.choice, reponse.confidence.toFixed(2), decision);
+        const doc = { nom: fichier.name, decision: decision, confiance: reponse.confidence.toFixed(2),
+                      raisonTri: "confiance " + reponse.confidence.toFixed(2) + " sous la limite", problemes: [] };
+        documents.push(doc);
 
         // NOUVEAU : si c'est une facture, on lit son QR code (sans IA).
         if (decision === "facture") {
           message.textContent = "Lecture du QR code : document " + numero + " sur " + choixPdf.files.length + "…";
-          await traiterQr(fichier);
+          const resultatQr = await traiterQr(fichier);
+          if (resultatQr.qr) doc.qr = resultatQr.qr; else doc.problemes.push(resultatQr.probleme);
 
           // NOUVEAU : puis le reste de la facture, lu par gpt-6-luna.
           message.textContent = "Lecture de la facture : document " + numero + " sur " + choixPdf.files.length + "…";
-          await traiterFacture(fichier, cle);
+          const resultatFacture = await traiterFacture(fichier, cle);
+          if (resultatFacture.facture) doc.facture = resultatFacture.facture; else doc.problemes.push(resultatFacture.probleme);
         }
 
         // NOUVEAU : si c'est une offre, gpt-6-luna lit ses informations et toutes ses lignes.
         if (decision === "offre") {
           message.textContent = "Lecture de l’offre : document " + numero + " sur " + choixPdf.files.length + "…";
-          await traiterOffre(fichier, cle);
+          const resultatOffre = await traiterOffre(fichier, cle);
+          if (resultatOffre.offre) doc.offre = resultatOffre.offre; else doc.problemes.push(resultatOffre.probleme);
         }
       } catch (erreur) {
         const ligne = ajouterLigne(fichier.name, erreur.message, "–", "à trier à la main");
         ligne.children[1].className = "erreur";
+        documents.push({ nom: fichier.name, decision: "à trier à la main", raisonTri: erreur.message });
       }
     }
+
+    // NOUVEAU : à la fin, les contrôles et le tableau final.
+    afficherTableauFinal(documents);
     message.textContent = "Tri terminé.";
     mettreAJourBouton();
   });
