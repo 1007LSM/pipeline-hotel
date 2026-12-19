@@ -115,8 +115,8 @@
   .paysage { position: absolute; inset: 0; width: 100%; height: 100%; }
   #neige { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   /* Un voile blanc à gauche, pour que le titre reste bien lisible sur le dessin */
-  .entete::before { content: ""; position: absolute; inset: 0; z-index: 1; -webkit-mask-image: linear-gradient(180deg, #000 45%, transparent 75%); mask-image: linear-gradient(180deg, #000 45%, transparent 75%); pointer-events: none;
-                    background: linear-gradient(90deg, rgba(246,244,241,0.85) 0%, rgba(246,244,241,0.55) 38%, rgba(246,244,241,0) 60%); }
+  .entete::before { content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none;
+                    background: radial-gradient(ellipse 75% 85% at 0% 25%, rgba(246,244,241,0.88) 0%, rgba(246,244,241,0.6) 45%, rgba(246,244,241,0) 75%); }
   .entete-texte, .meteo { z-index: 2; }
   .entete-texte { position: relative; max-width: 420px; }
   .entete h1 { font-size: 52px; }
@@ -149,6 +149,11 @@
   @media (max-width: 640px) { .entete h1 { font-size: 38px; } .meteo { display: none; } }
   /* Si l'ordinateur demande moins d'animations, on les coupe */
   @media (prefers-reduced-motion: reduce) { .bloc, .bouton::after { animation: none; } }
+  /* Bloc 8 : les deux tests */
+  .etiquette { white-space: nowrap; }
+  .titre-test { font-size: 18px; margin: 28px 0 6px; }
+  .score { display: inline-block; background: #1F1F21; color: #fff; border-radius: 999px; padding: 8px 18px; font-weight: 600; margin: 6px 0 0; }
+  #tableau-reference td:nth-child(3), #tableau-reference td:nth-child(4) { overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
@@ -303,10 +308,39 @@
       <tbody id="lignes-final"></tbody>
     </table>
   </div>
+  <!-- Bloc 8 : NOUVEAU (bonus 1). Les deux tests, à relancer à chaque changement de modèle -->
+  <div class="bloc">
+    <h2>8. Les deux tests</h2>
+    <p class="aide">Modèle testé : <b id="nom-modele"></b>. Choisissez au moins les documents 01, 05 et 06 dans le bloc 2.</p>
+    <ul class="aide">
+      <li><b>Le jeu de référence</b> : le programme relit les documents 01, 05 et 06 et compare, champ par champ, ce qu’il lit aux bonnes réponses notées à la main.</li>
+      <li><b>La stabilité</b> : il relit dix fois le document 05 et compte combien de fois la réponse est identique.</li>
+    </ul>
+    <p style="margin-top:16px"><button class="bouton" id="bouton-tests" disabled>Lancer les deux tests</button></p>
+    <p id="message-tests" class="aide"></p>
+
+    <h3 class="titre-test" id="titre-reference" hidden>Test 1 · Le jeu de référence</h3>
+    <p id="score-reference" class="score" hidden></p>
+    <table id="tableau-reference" hidden>
+      <thead><tr><th>Document</th><th>Champ</th><th>Bonne réponse</th><th>Lu par le programme</th><th>Résultat</th></tr></thead>
+      <tbody id="lignes-reference"></tbody>
+    </table>
+
+    <h3 class="titre-test" id="titre-stabilite" hidden>Test 2 · La stabilité</h3>
+    <p id="score-stabilite" class="score" hidden></p>
+    <table id="tableau-stabilite" hidden>
+      <thead><tr><th>Réponse</th><th>Nombre de fois</th><th>Ce qui change</th></tr></thead>
+      <tbody id="lignes-stabilite"></tbody>
+    </table>
+  </div>
 </main>
 
 <script>
   // Le « cerveau » de la page : ce qui se passe quand vous cliquez ou collez quelque chose.
+
+  // NOUVEAU (bonus 1) : le nom du modèle, écrit à un seul endroit.
+  // Pour essayer un autre modèle, on change seulement cette ligne, puis on relance les deux tests.
+  const MODELE = "gpt-6-luna";
 
   // pdf.js a besoin d'un deuxième fichier (le « worker ») pour travailler.
   pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
@@ -377,7 +411,7 @@
         "Authorization": "Bearer " + cle
       },
       body: JSON.stringify({
-        model: "gpt-6-luna",
+        model: MODELE,
         input: texte,
         questions: [{
           type: "choice",
@@ -541,7 +575,7 @@
         "Authorization": "Bearer " + cle
       },
       body: JSON.stringify({
-        model: "gpt-6-luna",
+        model: MODELE,
         input: [{
           role: "user",
           content: [
@@ -958,6 +992,177 @@
     afficherTableauFinal(documents);
     message.textContent = "Tri terminé.";
     mettreAJourBouton();
+  });
+
+  // ===== BONUS 1 : LES DEUX TESTS =====
+  // On les relance à chaque changement de modèle, pour voir si le nouveau modèle lit aussi bien.
+
+  document.getElementById("nom-modele").textContent = MODELE;
+  const boutonTests = document.getElementById("bouton-tests");
+  const messageTests = document.getElementById("message-tests");
+
+  // 8a. Le jeu de référence : les bonnes réponses, notées à la main en lisant les PDF.
+  // Les dates au format AAAA-MM-JJ, les montants sans apostrophe.
+  const REFERENCE = {
+    "01": { type: "facture", fournisseur: "Laiterie du Val-d'Illiez SA", date: "2026-12-01", numero: "LV-2026-0871",
+            devise: "CHF", montant_ht: 1451.40, tva: 117.56, montant_ttc: 1568.95 },
+    "05": { type: "facture", fournisseur: "Menuiserie Berthoud & Fils SA", date: "2026-12-07", numero: "MB-1207",
+            devise: "CHF", montant_ht: 2733.00, tva: 221.37, montant_ttc: 2954.35 },
+    "06": { type: "offre", fournisseur: "Équipements Pro-Cuisine SA", date: "2026-12-02", validite: "2027-01-31",
+            devise: "CHF", nombre_lignes: 4, somme_lignes: 10430.00 }
+  };
+  // Le nom des champs, comme on les affiche.
+  const NOMS_CHAMPS = { type: "Type", fournisseur: "Fournisseur", date: "Date", numero: "Numéro", devise: "Devise",
+    montant_ht: "Montant HT", tva: "TVA", montant_ttc: "Montant TTC", validite: "Validité",
+    nombre_lignes: "Nombre de lignes", somme_lignes: "Somme des lignes" };
+
+  // Le bouton marche s'il y a une clé et les trois documents de référence.
+  function fichierNumero(numero) {
+    for (const fichier of choixPdf.files) if (fichier.name.startsWith(numero)) return fichier;
+    return null;
+  }
+  function mettreAJourBoutonTests() {
+    const manquants = Object.keys(REFERENCE).filter(function (n) { return !fichierNumero(n); });
+    boutonTests.disabled = !(caseCle.value.trim() && manquants.length === 0);
+    messageTests.textContent = manquants.length ? "Il manque le(s) document(s) " + manquants.join(", ") + " dans le bloc 2." : "";
+  }
+  caseCle.addEventListener("input", mettreAJourBoutonTests);
+  choixPdf.addEventListener("change", mettreAJourBoutonTests);
+  mettreAJourBoutonTests();
+
+  // 8b. Comparer deux réponses sans être piégé par la forme.
+  // Un texte : on ignore les majuscules, les espaces en trop et la forme de l'apostrophe.
+  function texteSimple(valeur) {
+    return String(valeur).toLowerCase().replace(/[’`]/g, "'").replace(/\s+/g, " ").trim();
+  }
+  // Une date : on accepte 2026-12-07 comme 07.12.2026 (et une date au milieu d'une phrase).
+  function dateSimple(valeur) {
+    const t = String(valeur);
+    let m = t.match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (m) return m[1] + "-" + m[2].padStart(2, "0") + "-" + m[3].padStart(2, "0");
+    m = t.match(/(\d{1,2})[.\/](\d{1,2})[.\/](\d{4})/);
+    if (m) return m[3] + "-" + m[2].padStart(2, "0") + "-" + m[1].padStart(2, "0");
+    return texteSimple(t);
+  }
+  function memeReponse(champ, attendu, lu) {
+    if (vide(lu)) return false;
+    if (typeof attendu === "number") return typeof lu === "number" && Math.abs(lu - attendu) < 0.005;
+    if (champ === "date" || champ === "validite") return dateSimple(lu) === dateSimple(attendu);
+    return texteSimple(lu) === texteSimple(attendu);
+  }
+
+  // 8c. Ce que le programme lit dans un document, mis sous la même forme que la référence.
+  async function lireTout(fichier, cle) {
+    const lu = {};
+    const texte = await lireTexte(fichier);
+    const reponse = await demanderType(texte, cle);
+    lu.type = reponse.type === "choice" ? reponse.choice : null;
+    if (REFERENCE[fichier.name.slice(0, 2)].type === "facture") {
+      Object.assign(lu, await lireFacture(fichier, cle));
+    } else {
+      const o = await lireOffre(fichier, cle);
+      Object.assign(lu, { fournisseur: o.fournisseur, date: o.date, validite: o.validite, devise: o.devise,
+        nombre_lignes: o.lignes.length,
+        somme_lignes: o.lignes.every(function (l) { return !vide(l.prix_total); })
+          ? Math.round(o.lignes.reduce(function (a, l) { return a + l.prix_total; }, 0) * 100) / 100 : null });
+    }
+    return lu;
+  }
+
+  function ajouterLigneReference(nomDocument, champ, attendu, lu, juste) {
+    const ligne = document.createElement("tr");
+    ligne.innerHTML = "<td></td><td></td><td></td><td></td><td></td>";
+    ligne.children[0].textContent = nomDocument;
+    ligne.children[1].textContent = NOMS_CHAMPS[champ];
+    ligne.children[2].textContent = typeof attendu === "number" && champ !== "nombre_lignes" ? attendu.toFixed(2) : attendu;
+    texteOuManque(ligne.children[3], typeof lu === "number" && champ !== "nombre_lignes" ? lu.toFixed(2) : lu);
+    const etiquette = document.createElement("span");
+    etiquette.className = "etiquette " + (juste ? "ok" : "verifier");
+    etiquette.textContent = juste ? "juste" : "faux";
+    ligne.children[4].appendChild(etiquette);
+    document.getElementById("lignes-reference").appendChild(ligne);
+  }
+
+  // 8d. Test 1 : le jeu de référence.
+  async function testReference(cle) {
+    const lignesReference = document.getElementById("lignes-reference");
+    lignesReference.innerHTML = "";
+    document.getElementById("titre-reference").hidden = false;
+    document.getElementById("tableau-reference").hidden = false;
+    let justes = 0, total = 0;
+    const parDocument = [];
+    for (const numero of Object.keys(REFERENCE)) {
+      const fichier = fichierNumero(numero);
+      messageTests.textContent = "Test 1 : lecture de " + fichier.name + "…";
+      let lu = {};
+      try { lu = await lireTout(fichier, cle); }
+      catch (erreur) { lu = {}; messageTests.textContent = fichier.name + " : " + erreur.message; }
+      let justesDoc = 0;
+      for (const [champ, attendu] of Object.entries(REFERENCE[numero])) {
+        const juste = memeReponse(champ, attendu, lu[champ]);
+        if (juste) { justes++; justesDoc++; }
+        total++;
+        ajouterLigneReference(fichier.name, champ, attendu, lu[champ], juste);
+      }
+      parDocument.push(numero + " : " + justesDoc + "/" + Object.keys(REFERENCE[numero]).length);
+    }
+    const score = document.getElementById("score-reference");
+    score.hidden = false;
+    score.textContent = "Score : " + justes + " champs justes sur " + total + " (" + Math.round(100 * justes / total) + " %) · " + parDocument.join(" · ");
+  }
+
+  // 8e. Test 2 : la stabilité. Dix lectures du même document, qu'on compare entre elles.
+  async function testStabilite(cle) {
+    const fichier = fichierNumero("05");
+    const lignesStabilite = document.getElementById("lignes-stabilite");
+    lignesStabilite.innerHTML = "";
+    document.getElementById("titre-stabilite").hidden = false;
+    const reponses = [];
+    for (let i = 1; i <= 10; i++) {
+      messageTests.textContent = "Test 2 : lecture " + i + " sur 10 de " + fichier.name + "…";
+      try { reponses.push(await lireFacture(fichier, cle)); }
+      catch (erreur) { reponses.push({ erreur: erreur.message }); }
+    }
+    // On regroupe les réponses identiques et on les compte.
+    const groupes = [];
+    for (const r of reponses) {
+      const cleGroupe = JSON.stringify(r);
+      const groupe = groupes.find(function (g) { return g.cle === cleGroupe; });
+      if (groupe) groupe.nombre++; else groupes.push({ cle: cleGroupe, reponse: r, nombre: 1 });
+    }
+    groupes.sort(function (a, b) { return b.nombre - a.nombre; });
+    const plusFrequente = groupes[0];
+    for (const [i, g] of groupes.entries()) {
+      const ligne = document.createElement("tr");
+      ligne.innerHTML = "<td></td><td></td><td></td>";
+      ligne.children[0].textContent = i === 0 ? "La plus fréquente" : "Variante " + i;
+      ligne.children[1].textContent = g.nombre + " sur 10";
+      if (i === 0) ligne.children[2].textContent = "–";
+      else {
+        // On montre seulement les champs qui diffèrent de la réponse la plus fréquente.
+        const differences = Object.keys(Object.assign({}, g.reponse, plusFrequente.reponse)).filter(function (k) {
+          return JSON.stringify(g.reponse[k]) !== JSON.stringify(plusFrequente.reponse[k]);
+        }).map(function (k) {
+          return (NOMS_CHAMPS[k] || k) + " : " + JSON.stringify(g.reponse[k]) + " au lieu de " + JSON.stringify(plusFrequente.reponse[k]);
+        });
+        ligne.children[2].textContent = differences.join(" ; ");
+      }
+      lignesStabilite.appendChild(ligne);
+    }
+    document.getElementById("tableau-stabilite").hidden = false;
+    const score = document.getElementById("score-stabilite");
+    score.hidden = false;
+    score.textContent = "Stabilité : " + plusFrequente.nombre + " réponses identiques sur 10";
+  }
+
+  // 8f. Le bouton lance les deux tests, l'un après l'autre.
+  boutonTests.addEventListener("click", async function () {
+    const cle = caseCle.value.trim();
+    boutonTests.disabled = true;
+    await testReference(cle);
+    await testStabilite(cle);
+    messageTests.textContent = "Tests terminés avec le modèle " + MODELE + ".";
+    boutonTests.disabled = false;
   });
 </script>
 <!-- ===== DÉCORATION : LA NEIGE QUI TOMBE =====
